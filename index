@@ -1,0 +1,673 @@
+import React, { useMemo, useReducer, ReactNode, FC } from "react";
+import {
+  Info,
+  Calculator,
+  TrendingUp,
+  RefreshCw,
+  Users,
+  Download,
+  LucideIcon,
+  Lightbulb, // Import Lightbulb icon
+} from "lucide-react";
+import { motion } from "framer-motion";
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+  ReferenceLine,
+  Cell, // Import Cell for custom bar colors
+} from "recharts";
+
+/**
+ * Growth Calculator
+ * Metric modes: Monthly Active Users (MAU), Paid Subscribers, Sample Downloads
+ * Formula core: net = acquisitions - churn + resurrections
+ * Ending base = starting base + net
+ */
+
+// --- CONSTANTS & TYPES ---
+
+const METRICS = [
+  {
+    id: "mau",
+    label: "Monthly Active Users",
+    short: "MAU",
+    icon: Users,
+    units: "users",
+    color: "from-sky-500 to-blue-600",
+  },
+  {
+    id: "subs",
+    label: "Paid Subscribers",
+    short: "Subs",
+    icon: TrendingUp,
+    units: "subscribers",
+    color: "from-emerald-500 to-green-600",
+  },
+  {
+    id: "dl",
+    label: "Sample Downloads",
+    short: "Downloads",
+    icon: Download,
+    units: "downloads",
+    color: "from-violet-500 to-indigo-600",
+  },
+] as const;
+
+type MetricId = (typeof METRICS)[number]["id"];
+type MetricConfig = (typeof METRICS)[number];
+
+// --- STATE MANAGEMENT (useReducer) ---
+
+type InputsState = {
+  starting: number;
+  acq: number;
+  paidAcq: number;
+  orgAcq: number;
+  churn: number;
+  res: number;
+};
+
+type AppState = {
+  metric: MetricId;
+  period: string;
+  advanced: boolean;
+  inputs: InputsState;
+};
+
+type Action =
+  | { type: "SET_METRIC"; payload: MetricId }
+  | { type: "SET_PERIOD"; payload: string }
+  | { type: "TOGGLE_ADVANCED" }
+  | { type: "SET_INPUT"; field: keyof InputsState; value: number }
+  | { type: "RESET_INPUTS" };
+
+const initialState: AppState = {
+  metric: "mau",
+  period: "Monthly",
+  advanced: false,
+  inputs: {
+    starting: 0,
+    acq: 0,
+    paidAcq: 0,
+    orgAcq: 0,
+    churn: 0,
+    res: 0,
+  },
+};
+
+function growthReducer(state: AppState, action: Action): AppState {
+  switch (action.type) {
+    case "SET_METRIC":
+      return { ...state, metric: action.payload };
+    case "SET_PERIOD":
+      return { ...state, period: action.payload };
+    case "TOGGLE_ADVANCED":
+      return { ...state, advanced: !state.advanced };
+    case "SET_INPUT":
+      return {
+        ...state,
+        inputs: {
+          ...state.inputs,
+          [action.field]: action.value,
+        },
+      };
+    case "RESET_INPUTS":
+      return {
+        ...state,
+        inputs: initialState.inputs,
+      };
+    default:
+      return state;
+  }
+}
+
+// --- UTILITIES ---
+
+const pretty = (n: number): string =>
+  new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(n);
+
+const clampNum = (v: number): number => (Number.isFinite(v) ? v : 0);
+
+// --- REUSABLE UI COMPONENTS ---
+
+type CardProps = {
+  title?: string;
+  children: ReactNode;
+  className?: string;
+  headerExtra?: ReactNode;
+};
+
+const Card: FC<CardProps> = ({
+  title,
+  children,
+  className = "",
+  headerExtra,
+}) => (
+  <div
+    className={`rounded-2xl shadow-sm border border-white/10 bg-white/60 dark:bg-neutral-900/60 backdrop-blur p-5 ${className}`}
+  >
+    {title && (
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="text-sm font-medium text-neutral-700 dark:text-neutral-200">
+          {title}
+        </h3>
+        {headerExtra}
+      </div>
+    )}
+    {children}
+  </div>
+);
+
+type NumberInputProps = {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+  min?: number;
+  step?: number;
+  help?: string;
+};
+
+const NumberInput: FC<NumberInputProps> = ({
+  label,
+  value,
+  onChange,
+  min = 0,
+  step = 1,
+  help,
+}) => (
+  <label className="flex flex-col gap-1">
+    <span className="text-sm text-neutral-600 dark:text-neutral-300">
+      {label}
+    </span>
+    <input
+      inputMode="decimal"
+      type="number"
+      min={min}
+      step={step}
+      value={value} // Value is already a clamped number from the reducer
+      onChange={(e) => onChange(clampNum(parseFloat(e.target.value)))}
+      className="w-full rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white/80 dark:bg-neutral-900/80 px-3 py-2 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-2 focus:ring-black/10 dark:focus:ring-white/10"
+    />
+    {help && (
+      <span className="text-xs text-neutral-500 dark:text-neutral-400">
+        {help}
+      </span>
+    )}
+  </label>
+);
+
+type KpiProps = {
+  label: string;
+  value: string;
+  foot?: string;
+};
+
+const Kpi: FC<KpiProps> = ({ label, value, foot }) => (
+  <div className="flex flex-col p-4 rounded-xl bg-gradient-to-br from-white to-neutral-50 dark:from-neutral-900 dark:to-neutral-950 border border-white/20 dark:border-neutral-800">
+    <span className="text-xs uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
+      {label}
+    </span>
+    <span className="text-2xl font-semibold text-neutral-900 dark:text-neutral-50">
+      {value}
+    </span>
+    {foot && (
+      <span className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+        {foot}
+      </span>
+    )}
+  </div>
+);
+
+type MetricTabProps = {
+  current: MetricId;
+  onChange: (id: MetricId) => void;
+};
+
+const MetricTab: FC<MetricTabProps> = ({ current, onChange }) => (
+  <div className="flex gap-2 flex-wrap">
+    {METRICS.map((m) => {
+      const ActiveIcon = m.icon as LucideIcon;
+      const active = current === m.id;
+      return (
+        <button
+          key={m.id}
+          onClick={() => onChange(m.id)}
+          className={`group relative overflow-hidden rounded-2xl px-4 py-2 flex items-center gap-2 border transition-all ${
+            active
+              ? "border-transparent text-white shadow-sm"
+              : "border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200"
+          }`}
+        >
+          {active && (
+            <motion.span
+              layoutId="pill"
+              className={`absolute inset-0 rounded-2xl ${m.color}`} // Apply gradient directly here
+              transition={{ type: "spring", stiffness: 400, damping: 30 }}
+            />
+          )}
+          <ActiveIcon size={16} className="relative" />
+          <span className="relative font-medium">{m.short}</span>
+        </button>
+      );
+    })}
+  </div>
+);
+
+// --- ANALYSIS COMPONENT ---
+
+/**
+ * Generates a qualitative analysis based on the calculated growth numbers.
+ */
+const generateAnalysis = (
+  net: number,
+  growthPct: number,
+  churnRate: number,
+  starting: number,
+  metricUnits: string
+): { headline: string; insights: string[] } => {
+  const insights: string[] = [];
+  let headline = "";
+
+  // Case 1: Starting from zero with positive growth
+  if (starting === 0 && net > 0) {
+    headline = "Strong Start!";
+    insights.push(
+      `You've acquired your first ${pretty(
+        net
+      )} ${metricUnits}. This is the foundation for all future growth.`
+    );
+    insights.push(
+      "Since there was no starting base, churn and growth rates aren't applicable, but you are 100% on the right track."
+    );
+    return { headline, insights };
+  }
+
+  // Case 2: No data entered
+  if (starting === 0 && net <= 0) {
+    headline = "Ready to Begin";
+    insights.push(
+      "Enter a 'Starting' base and your 'Acquisitions' or 'Churn' to see the calculator in action."
+    );
+    return { headline, insights };
+  }
+
+  // Case 3: Standard analysis (starting > 0)
+  if (growthPct > 5) {
+    headline = "Solid Growth";
+  } else if (growthPct > 0) {
+    headline = "Positive Growth";
+  } else if (growthPct === 0) {
+    headline = "Stable";
+  } else if (growthPct > -5) {
+    headline = "Slight Contraction";
+  } else {
+    headline = "Significant Contraction";
+  }
+
+  // Growth insight
+  if (growthPct > 0) {
+    insights.push(
+      `You grew your ${metricUnits} base by ${pretty(growthPct)}% this period.`
+    );
+  } else if (growthPct < 0) {
+    insights.push(
+      `Your ${metricUnits} base shrank by ${pretty(
+        Math.abs(growthPct)
+      )}% this period.`
+    );
+  } else {
+    insights.push(
+      `Your ${metricUnits} base remained stable with no net change.`
+    );
+  }
+
+  // Churn insight
+  if (churnRate > 10) {
+    insights.push(
+      `Your churn rate of ${pretty(
+        churnRate
+      )}% is high. This is likely the biggest factor limiting your growth. Focusing on retention could have a major impact.`
+    );
+  } else if (churnRate > 0) {
+    insights.push(
+      `A churn rate of ${pretty(
+        churnRate
+      )}% means you're losing some ${metricUnits}. Every reduction here directly improves your net growth.`
+    );
+  } else {
+    insights.push(
+      `A 0% churn rate is excellent! You're successfully retaining your ${metricUnits}.`
+    );
+  }
+
+  // Summary insight
+  if (net > 0) {
+    insights.push(
+      `Overall, your acquisitions and resurrections are outpacing churn, leading to a net gain of ${pretty(
+        net
+      )} ${metricUnits}.`
+    );
+  } else if (net < 0) {
+    insights.push(
+      `Overall, your churn is outpacing acquisitions, leading to a net loss of ${pretty(
+        Math.abs(net)
+      )} ${metricUnits}.`
+    );
+  } else {
+    insights.push(
+      `Overall, your gains and losses balanced out exactly this period.`
+    );
+  }
+
+  return { headline, insights };
+};
+
+type AnalysisCardProps = {
+  net: number;
+  growthPct: number;
+  churnRate: number;
+  starting: number;
+  metricUnits: string;
+};
+
+const AnalysisCard: FC<AnalysisCardProps> = ({
+  net,
+  growthPct,
+  churnRate,
+  starting,
+  metricUnits,
+}) => {
+  const { headline, insights } = useMemo(
+    () => generateAnalysis(net, growthPct, churnRate, starting, metricUnits),
+    [net, growthPct, churnRate, starting, metricUnits]
+  );
+
+  return (
+    <Card
+      title="What It Means"
+      headerExtra={<Lightbulb size={16} className="text-neutral-500" />}
+    >
+      <div className="flex flex-col gap-3">
+        <h4 className="font-semibold text-lg text-neutral-800 dark:text-neutral-100">
+          {headline}
+        </h4>
+        <ul className="list-disc list-inside space-y-2 text-sm text-neutral-700 dark:text-neutral-300">
+          {insights.map((insight, index) => (
+            <li key={index}>{insight}</li>
+          ))}
+        </ul>
+      </div>
+    </Card>
+  );
+};
+
+// --- MAIN COMPONENT ---
+
+export default function GrowthCalculator() {
+  const [state, dispatch] = useReducer(growthReducer, initialState);
+  const { metric, period, advanced, inputs } = state;
+  const { starting, acq, paidAcq, orgAcq, churn, res } = inputs;
+
+  // Event Handlers
+  const handleInputChange = (field: keyof InputsState, value: number) => {
+    dispatch({ type: "SET_INPUT", field, value });
+  };
+
+  const reset = () => {
+    dispatch({ type: "RESET_INPUTS" });
+  };
+
+  // Derived Calculations
+  const acquisitions = useMemo(
+    () => (advanced ? paidAcq + orgAcq : acq),
+    [advanced, acq, paidAcq, orgAcq]
+  );
+
+  const net = useMemo(
+    () => acquisitions - churn + res,
+    [acquisitions, churn, res]
+  );
+  const ending = useMemo(() => Math.max(0, starting + net), [starting, net]);
+
+  const growthPct = useMemo(
+    () => (starting > 0 ? (net / starting) * 100 : 0),
+    [net, starting]
+  );
+  const churnRate = useMemo(
+    () => (starting > 0 ? (churn / starting) * 100 : 0),
+    [churn, starting]
+  );
+  const resurrectionRate = useMemo(
+    () => (starting > 0 ? (res / starting) * 100 : 0),
+    [res, starting]
+  );
+
+  const metricCfg = METRICS.find((m) => m.id === metric) as MetricConfig;
+
+  const chartData = useMemo(
+    () => [
+      { name: "Acq", value: acquisitions, fill: "#22c55e" }, // green-500
+      { name: "Churn", value: -churn, fill: "#ef4444" }, // red-500
+      { name: "Res", value: res, fill: "#a855f7" }, // purple-500
+      { name: "Net", value: net, fill: "#3b82f6" }, // blue-500
+    ],
+    [acquisitions, churn, res, net]
+  );
+
+  return (
+    <div className="min-h-screen w-full bg-gradient-to-br from-neutral-50 to-white dark:from-neutral-950 dark:to-neutral-900 text-neutral-900 dark:text-neutral-50 p-6 font-inter">
+      <div className="mx-auto max-w-6xl">
+        <header className="mb-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-2xl bg-black/5 dark:bg-white/5">
+              <Calculator size={22} />
+            </div>
+            <div>
+              <h1 className="text-2xl font-semibold">Growth Calculator</h1>
+              <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                Model your MAU, Subscriber, or Download growth
+              </p>
+            </div>
+          </div>
+          <MetricTab
+            current={metric}
+            onChange={(id) => dispatch({ type: "SET_METRIC", payload: id })}
+          />
+        </header>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <Card
+            title="Inputs"
+            headerExtra={
+              <div className="flex items-center gap-2">
+                <select
+                  value={period}
+                  onChange={(e) =>
+                    dispatch({ type: "SET_PERIOD", payload: e.target.value })
+                  }
+                  className="text-sm rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white/70 dark:bg-neutral-900/70 px-2 py-1 focus:outline-none focus:ring-2 focus:ring-black/10 dark:focus:ring-white/10"
+                >
+                  <option>Daily</option>
+                  <option>Weekly</option>
+                  <option>Monthly</option>
+                  <option>Quarterly</option>
+                </select>
+                <button
+                  onClick={() => dispatch({ type: "TOGGLE_ADVANCED" })}
+                  className="text-xs px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-900"
+                >
+                  {advanced ? "Simple inputs" : "Advanced inputs"}
+                </button>
+              </div>
+            }
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <NumberInput
+                label={`Starting ${metricCfg.units} (${period})`}
+                value={starting}
+                onChange={(v) => handleInputChange("starting", v)}
+                help={`Count at the start of the ${period.toLowerCase()}.`}
+              />
+
+              {!advanced ? (
+                <NumberInput
+                  label={`Acquisitions (new ${metricCfg.units})`}
+                  value={acq}
+                  onChange={(v) => handleInputChange("acq", v)}
+                  help={`New ${metricCfg.units} acquired this ${period.toLowerCase()}.`}
+                />
+              ) : (
+                <>
+                  <NumberInput
+                    label={`Paid acquisitions`}
+                    value={paidAcq}
+                    onChange={(v) => handleInputChange("paidAcq", v)}
+                    help={`From ads, affiliates, or paid channels.`}
+                  />
+                  <NumberInput
+                    label={`Organic acquisitions`}
+                    value={orgAcq}
+                    onChange={(v) => handleInputChange("orgAcq", v)}
+                    help={`From SEO, word of mouth, virality, etc.`}
+                  />
+                </>
+              )}
+
+              <NumberInput
+                label={`Churn (lost ${metricCfg.units})`}
+                value={churn}
+                onChange={(v) => handleInputChange("churn", v)}
+                help={`People who became inactive/canceled in the period.`}
+              />
+
+              <NumberInput
+                label={`Resurrections (returned ${metricCfg.units})`}
+                value={res}
+                onChange={(v) => handleInputChange("res", v)}
+                help={`Previously churned who reactivated this period.`}
+              />
+            </div>
+
+            <div className="flex gap-3 mt-4">
+              <button
+                onClick={reset}
+                className="px-4 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-900 flex items-center gap-2"
+              >
+                <RefreshCw size={14} />
+                Reset
+              </button>
+            </div>
+          </Card>
+
+          <div className="lg:col-span-2 grid grid-cols-1 gap-5">
+            <Card title="Results">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <Kpi
+                  label="Net Growth"
+                  value={`${pretty(net)} ${metricCfg.units}`}
+                  foot="acquisitions - churn + resurrections"
+                />
+                <Kpi
+                  label="Ending Base"
+                  value={`${pretty(ending)} ${metricCfg.units}`}
+                  foot={`starting + net`}
+                />
+                <Kpi
+                  label="Growth Rate"
+                  value={`${pretty(growthPct)}%`}
+                  foot={`net / starting`}
+                />
+                <Kpi
+                  label="Churn Rate"
+                  value={`${pretty(churnRate)}%`}
+                  foot={`churn / starting`}
+                />
+              </div>
+
+              <div className="h-56 mt-4">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={chartData}
+                    margin={{ top: 5, right: 20, left: -20, bottom: 5 }}
+                  >
+                    <XAxis dataKey="name" fontSize={12} tickLine={false} />
+                    <YAxis fontSize={12} tickLine={false} />
+                    <Tooltip
+                      formatter={(v: any) => pretty(v as number)}
+                      contentStyle={{
+                        backgroundColor: "rgba(255, 255, 255, 0.8)",
+                        backdropFilter: "blur(4px)",
+                        border: "1px solid rgba(200, 200, 200, 0.5)",
+                        borderRadius: "8px",
+                      }}
+                    />
+                    <Legend />
+                    <ReferenceLine y={0} stroke="#888" strokeDasharray="3 3" />
+                    <Bar dataKey="value" name="Amount">
+                      {chartData.map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.fill} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Card>
+
+            {/* --- ADDED ANALYSIS CARD --- */}
+            <AnalysisCard
+              net={net}
+              growthPct={growthPct}
+              churnRate={churnRate}
+              starting={starting}
+              metricUnits={metricCfg.units}
+            />
+            {/* --- END OF ADDED CARD --- */}
+
+            <Card
+              title="Definitions"
+              headerExtra={<Info size={16} className="text-neutral-500" />}
+            >
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm leading-6 text-neutral-700 dark:text-neutral-300">
+                <p>
+                  <strong>Acquisitions:</strong> New {metricCfg.units} added
+                  during the period (can be split into paid and organic).
+                </p>
+                <p>
+                  <strong>Net Growth:</strong> acquisitions − churn +
+                  resurrections.
+                </p>
+                <p>
+                  <strong>Churn:</strong>{" "}
+                  {metricCfg.units.charAt(0).toUpperCase() +
+                    metricCfg.units.slice(1)}{" "}
+                  that became inactive or canceled this period.
+                </p>
+                <p>
+                  <strong>Ending Base:</strong> starting base + net growth.
+                </p>
+                <p>
+                  <strong>Resurrections:</strong> Previously churned who came
+                  back and became active again in this period.
+                </p>
+                <p>
+                  <strong>Rates:</strong> growth = net/starting, churn =
+                  churn/starting.
+                </p>
+              </div>
+            </Card>
+          </div>
+        </div>
+
+        <footer className="mt-8 text-center text-xs text-neutral-500 dark:text-neutral-400">
+          Tip: Switch <em>Inputs → Advanced inputs</em> to separate paid vs.
+          organic acquisitions.
+        </footer>
+      </div>
+    </div>
+  );
+}
